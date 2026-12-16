@@ -1,4 +1,4 @@
-import { ensureSchema, json, clientIp, recentCount, recordEvent } from "./../_shared/lib.js";
+import { ensureSchema, json, clientIp, recentCount, recordEvent, INCLUDED_MINUTES } from "./../_shared/lib.js";
 
 // Public: look up an agreement by its private link token.
 export async function onRequestGet({ request, env }) {
@@ -32,6 +32,10 @@ export async function onRequestGet({ request, env }) {
     fee_cents: c.fee_cents,
     deposit_cents: c.deposit_cents,
     overtime_cents: c.experience === "show" ? null : c.overtime_cents || 15000,
+    // Set when the client's own start and end times decide the final fee at signing.
+    auto_price: !!c.auto_price,
+    base_fee_cents: c.base_fee_cents == null ? c.fee_cents : c.base_fee_cents,
+    included_minutes: INCLUDED_MINUTES[c.experience] || null,
   };
   if (c.status === "signed") {
     out.signed = {

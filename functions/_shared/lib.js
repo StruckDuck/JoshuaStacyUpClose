@@ -1,8 +1,34 @@
 // Shared helpers for the site's server functions.
 
 export const STATUSES = ["new", "replied", "contract", "signed", "booked", "passed"];
-export const EXPERIENCES = { hangout: "The Rounds", station: "The Station", show: "The Show" };
-export const TERMS_VERSION = "v1";
+export const EXPERIENCES = { hangout: "The Rounds", station: "The Station", show: "The Show", cocktail: "Cocktail Hour + Reception" };
+export const TERMS_VERSION = "v2";
+
+// Minutes of booked time that the base price covers. The Show is a flat fee.
+export const INCLUDED_MINUTES = { hangout: 120, station: 120, cocktail: 180 };
+export const MAX_MINUTES = 12 * 60;
+
+export function minutesBetween(start, end) {
+  const a = start.split(":"), b = end.split(":");
+  let m = (+b[0]) * 60 + (+b[1]) - ((+a[0]) * 60 + (+a[1]));
+  if (m <= 0) m += 1440;
+  return m;
+}
+
+// Fee for a booked window: the base price plus the hourly rate for each extra hour.
+// Any part of an hour counts as a full hour.
+export function priceForTimes(experience, baseCents, hourlyCents, start, end) {
+  const included = INCLUDED_MINUTES[experience];
+  if (!included) return null;
+  const minutes = minutesBetween(start, end);
+  if (minutes > MAX_MINUTES) return { error: "Please check your start and end times. For an event longer than 12 hours, contact Joshua." };
+  const extraHours = minutes > included ? Math.ceil((minutes - included) / 60) : 0;
+  return { minutes, extraHours, feeCents: baseCents + extraHours * hourlyCents };
+}
+
+export function depositFor(feeCents) {
+  return Math.floor((feeCents * 0.25) / 100) * 100;
+}
 
 export function newToken() {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
@@ -69,6 +95,20 @@ const SCHEMA = [
     ig_handle TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_contracts_inquiry ON contracts(inquiry_id)`,
+  `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`,
+  `CREATE TABLE IF NOT EXISTS price_profiles2 (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    rounds_base_cents INTEGER,
+    rounds_extra_cents INTEGER,
+    station_base_cents INTEGER,
+    station_extra_cents INTEGER,
+    show_flat_cents INTEGER,
+    cocktail_base_cents INTEGER,
+    cocktail_extra_cents INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS price_profiles (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -85,16 +125,32 @@ const SCHEMA = [
 
 export async function ensureSchema(db) {
   await db.batch(SCHEMA.map((s) => db.prepare(s)));
-  // Older contracts predate per-contract overtime rates; add the column once.
-  const col = await db
-    .prepare("SELECT COUNT(*) AS n FROM pragma_table_info('contracts') WHERE name = 'overtime_cents'")
-    .first();
-  if (!col || !col.n) {
+  // Columns added after the first release.
+  const have = await db.prepare("SELECT name FROM pragma_table_info('contracts')").all();
+  const names = new Set((have.results || []).map((r) => r.name));
+  const adds = [
+    ["overtime_cents", "INTEGER"], // per-contract overtime / extra-hour rate
+    ["base_fee_cents", "INTEGER"], // price for the included time, before extra hours
+    ["auto_price", "INTEGER"], // 1 when the client's times set the final fee at signing
+  ];
+  for (const [name, type] of adds) {
+    if (names.has(name)) continue;
     try {
-      await db.prepare("ALTER TABLE contracts ADD COLUMN overtime_cents INTEGER").run();
+      await db.prepare(`ALTER TABLE contracts ADD COLUMN ${name} ${type}`).run();
     } catch (e) {
       // Another request added it first.
     }
+  }
+  // Pricing profiles moved to a table where any price can be left blank. Copy the old ones once.
+  const moved = await db.prepare("SELECT v FROM meta WHERE k = 'profiles_v2'").first();
+  if (!moved) {
+    await db.batch([
+      db.prepare(
+        `INSERT OR IGNORE INTO price_profiles2 (id, name, rounds_base_cents, rounds_extra_cents, station_base_cents, station_extra_cents, show_flat_cents, created_at, updated_at)
+         SELECT id, name, rounds_base_cents, rounds_extra_cents, station_base_cents, station_extra_cents, show_flat_cents, created_at, updated_at FROM price_profiles`
+      ),
+      db.prepare("INSERT OR IGNORE INTO meta (k, v) VALUES ('profiles_v2', '1')"),
+    ]);
   }
 }
 

@@ -138,6 +138,7 @@
   </div>
   <label for="cf-venue">Venue name and address</label>
   <textarea id="cf-venue" style="min-height:80px"></textarea>
+  <p class="hint">Date, times and venue are optional. Anything you leave blank, the client fills in before they can sign. If a start or end time is blank, the client's times set the final fee and deposit.</p>
   <label for="cf-profile">Pricing</label>
   <select id="cf-profile"></select>
   <div class="sumbox" id="cf-pinfo" hidden></div>
@@ -156,8 +157,12 @@
       <div><label for="pf-sb">Station, first 2 hrs ($)</label><input type="number" id="pf-sb" inputmode="decimal" min="0" step="0.01"></div>
       <div><label for="pf-se">Station, each extra hr ($)</label><input type="number" id="pf-se" inputmode="decimal" min="0" step="0.01"></div>
     </div>
+    <div class="two">
+      <div><label for="pf-cb">Cocktail + Reception, first 3 hrs ($)</label><input type="number" id="pf-cb" inputmode="decimal" min="0" step="0.01"></div>
+      <div><label for="pf-ce">Cocktail + Reception, each extra hr ($)</label><input type="number" id="pf-ce" inputmode="decimal" min="0" step="0.01"></div>
+    </div>
     <label for="pf-hf">Show, flat fee ($)</label><input type="number" id="pf-hf" inputmode="decimal" min="0" step="0.01">
-    <p class="hint">Overtime on The Rounds and The Station uses the extra-hour rate, billed in 30 minute blocks at half. The Show has no overtime. Leave the name blank to use these prices for this contract only.</p>
+    <p class="hint">Every price is optional. Leave blank any you do not need. Extra hours are charged by the hour, and any part of an hour counts as a full hour. The Show has no overtime. Leave the name blank to use these prices for this contract only.</p>
     <p style="margin-top:1rem"><button class="btn2 solid" id="pf-save" type="button">Save profile</button><span class="saved" id="pf-msg"></span></p>
   </div>
   <label for="cf-fee">Total fee ($)</label>
@@ -318,8 +323,8 @@
     show("detail");
   }
 
-  var EXPN = { hangout: "The Rounds", station: "The Station", show: "The Show" };
-  var EXPHINT = { hangout: "Minimum booking: 2 hours.", station: "Minimum booking: 2 hours.", show: "45 minutes, seats up to 30." };
+  var EXPN = { hangout: "The Rounds", station: "The Station", show: "The Show", cocktail: "Cocktail Hour + Reception" };
+  var EXPHINT = { hangout: "Minimum booking: 2 hours.", station: "Minimum booking: 2 hours.", show: "45 minutes, seats up to 30.", cocktail: "Minimum booking: 3 hours (2 hours of The Station, then 1 hour of The Rounds)." };
   function money(c) { return "$" + (c / 100).toLocaleString("en-US", { minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2 }); }
   function dateNice(s) { return new Date(s + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }); }
   function linkFor(c) { return location.origin + "/sign/?t=" + c.token; }
@@ -334,7 +339,13 @@
     }
     var p = el("div", "panel");
     p.appendChild(el("h2", null, "Contract: " + (c.status === "signed" ? "Signed" : "Sent, waiting for signature")));
-    p.appendChild(el("p", null, EXPN[c.experience] + " \u00b7 " + dateNice(c.event_date)));
+    p.appendChild(el("p", null, EXPN[c.experience] + " \u00b7 " + (c.event_date ? dateNice(c.event_date) : "date to be entered by the client")));
+    if (c.status !== "signed") {
+      var waiting = [];
+      if (!c.event_date) waiting.push("date"); if (!c.start_time || !c.end_time) waiting.push("times"); if (!c.venue) waiting.push("venue");
+      if (waiting.length) p.appendChild(el("p", null, "Client will fill in: " + waiting.join(", ") + "."));
+      if (c.auto_price) p.appendChild(el("p", null, "Fee and deposit below are the starting price. The client's times set the final amount when they sign."));
+    }
     p.appendChild(el("p", null, "Fee " + money(c.fee_cents) + " \u00b7 Deposit " + money(c.deposit_cents)));
     if (c.status === "signed") p.appendChild(el("p", null, "Signed by " + c.signed_name + " on " + new Date(c.signed_at).toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ". When the deposit arrives, set the status to Booked."));
     var row = el("div", "row2");
@@ -365,12 +376,15 @@
   var cf = { inquiry: null, exp: "", sel: "", editing: null, feeManual: false, profiles: [], delArmed: false };
   function pad(n) { return (n < 10 ? "0" : "") + n; }
   function addMinutes(t, m) { var p = t.split(":"), tot = (+p[0]) * 60 + (+p[1]) + m; tot = ((tot % 1440) + 1440) % 1440; return pad(Math.floor(tot / 60)) + ":" + pad(tot % 60); }
-  var PF = [["pf-rb", "rounds_base"], ["pf-re", "rounds_extra"], ["pf-sb", "station_base"], ["pf-se", "station_extra"], ["pf-hf", "show_flat"]];
+  var PF = [["pf-rb", "rounds_base"], ["pf-re", "rounds_extra"], ["pf-sb", "station_base"], ["pf-se", "station_extra"], ["pf-cb", "cocktail_base"], ["pf-ce", "cocktail_extra"], ["pf-hf", "show_flat"]];
+  var PRICEKEY = { hangout: "rounds", station: "station", cocktail: "cocktail" };
+  var INCLUDED = { hangout: 120, station: 120, cocktail: 180 };
   function num(id) { var v = parseFloat($(id).value); return isFinite(v) && v >= 0 ? v : null; }
+  // Any price can be left blank (null). Returns null only when nothing is filled in.
   function editorPrices() {
-    var o = {}, ok = true;
-    PF.forEach(function (f) { var v = num(f[0]); if (v === null) ok = false; o[f[1]] = v; });
-    return ok ? o : null;
+    var o = {}, any = false;
+    PF.forEach(function (f) { var v = num(f[0]); if (v !== null) any = true; o[f[1]] = v; });
+    return any ? o : null;
   }
   function selectedProfile() {
     return cf.profiles.filter(function (p) { return p.id === cf.sel; })[0] || null;
@@ -392,14 +406,19 @@
   function calc() {
     var p = activePrices();
     if (!p || !cf.exp) return null;
-    if (cf.exp === "show") return { fee: p.show_flat, text: "The Show flat fee " + usd(p.show_flat), ot: null };
-    var base = cf.exp === "hangout" ? p.rounds_base : p.station_base;
-    var extra = cf.exp === "hangout" ? p.rounds_extra : p.station_extra;
+    if (cf.exp === "show") {
+      if (p.show_flat == null) return null;
+      return { fee: p.show_flat, text: "The Show flat fee " + usd(p.show_flat), ot: null };
+    }
+    var k = PRICEKEY[cf.exp], base = p[k + "_base"], extra = p[k + "_extra"];
+    if (base == null) return null;
+    var inc = INCLUDED[cf.exp], incH = inc / 60;
     var m = minutesBetween();
-    if (m === null) return { fee: base, text: "First 2 hrs " + usd(base) + ". Enter start and end times to add extra hours.", ot: extra };
-    var over = Math.max(0, m - 120);
-    var fee = Math.round((base + extra * over / 60) * 100) / 100;
-    var text = over ? "First 2 hrs " + usd(base) + " + " + hrs(over) + " at " + usd(extra) + " = " + usd(fee) : "2 hr minimum " + usd(base) + (m < 120 ? " (booked time is under 2 hrs)" : "");
+    if (m === null) return { fee: base, text: "First " + incH + " hrs " + usd(base) + ". With no start and end time here, the client's times add any extra hours when they sign.", ot: extra, open: true };
+    var over = Math.max(0, m - inc), xh = Math.ceil(over / 60);
+    if (xh && extra == null) return { fee: base, text: "First " + incH + " hrs " + usd(base) + ". This pricing has no extra-hour rate, so the extra time is not included.", ot: extra };
+    var fee = Math.round((base + (xh ? extra * xh : 0)) * 100) / 100;
+    var text = xh ? "First " + incH + " hrs " + usd(base) + " + " + xh + (xh === 1 ? " extra hr" : " extra hrs") + " at " + usd(extra) + " = " + usd(fee) : incH + " hr minimum " + usd(base) + (m < inc ? " (booked time is under " + incH + " hrs)" : "");
     return { fee: fee, text: text, ot: extra };
   }
   function updateSum() {
@@ -410,7 +429,7 @@
       var fee = Math.round(f * 100), dep = Math.floor(fee * 0.25 / 100) * 100;
       lines.push("Deposit (25%): " + money(dep) + "   Balance: " + money(fee - dep));
     } else { lines.push("Enter the fee to see the deposit."); }
-    if (c && c.ot !== null) lines.push("Overtime: " + usd(c.ot) + " per hr, in 30 minute blocks (" + usd(c.ot / 2) + " each)");
+    if (c && c.ot != null) lines.push("Overtime: " + usd(c.ot) + " per hr, charged by the hour");
     $("cf-sum").textContent = lines.join("\n");
   }
   function refreshPricing() {
@@ -427,11 +446,16 @@
     sel.value = cf.sel;
   }
   function profileSummary(p) {
-    return "The Rounds: " + usd(p.rounds_base) + " first 2 hrs, " + usd(p.rounds_extra) + " each extra hr\nThe Station: " + usd(p.station_base) + " first 2 hrs, " + usd(p.station_extra) + " each extra hr\nThe Show: " + usd(p.show_flat) + " flat";
+    function hourly(name, base, extra, hrs) {
+      if (base == null && extra == null) return name + ": not set";
+      return name + ": " + (base == null ? "no base price" : usd(base) + " first " + hrs + " hrs") + ", " + (extra == null ? "no extra-hour rate" : usd(extra) + " each extra hr");
+    }
+    return hourly("The Rounds", p.rounds_base, p.rounds_extra, 2) + "\n" + hourly("The Station", p.station_base, p.station_extra, 2) + "\n" +
+      hourly("Cocktail Hour + Reception", p.cocktail_base, p.cocktail_extra, 3) + "\nThe Show: " + (p.show_flat == null ? "not set" : usd(p.show_flat) + " flat");
   }
   function fillEditor(p) {
     $("pf-name").value = p ? p.name : "";
-    PF.forEach(function (f) { $(f[0]).value = p ? p[f[1]] : ""; });
+    PF.forEach(function (f) { $(f[0]).value = p && p[f[1]] != null ? p[f[1]] : ""; });
     $("pf-msg").textContent = "";
   }
   function renderPricingUI() {
@@ -452,7 +476,7 @@
   }
   function renderExpButtons() {
     var seg = $("cf-exp"); seg.replaceChildren();
-    ["hangout", "station", "show"].forEach(function (k) {
+    ["hangout", "station", "cocktail", "show"].forEach(function (k) {
       var b = el("button", cf.exp === k ? "on" : "", EXPN[k]); b.type = "button";
       b.addEventListener("click", function () {
         cf.exp = k; renderExpButtons(); $("cf-exp-hint").textContent = EXPHINT[k];
@@ -493,7 +517,7 @@
     var msg = $("pf-msg"); msg.textContent = "";
     var pr = editorPrices(), name = $("pf-name").value.trim();
     if (!name) { msg.textContent = "Name it to save it."; return; }
-    if (!pr) { msg.textContent = "Fill in all six prices."; return; }
+    if (!pr) { msg.textContent = "Fill in at least one price."; return; }
     var body = { action: "save", id: cf.editing || "", name: name };
     PF.forEach(function (f) { body[f[1]] = pr[f[1]]; });
     api("/api/admin/profiles", body).then(function (d) {
@@ -511,7 +535,8 @@
     var err = $("cf-err"); err.textContent = "";
     if (!cf.exp) { err.textContent = "Pick an experience."; return; }
     var cc = calc();
-    if (!cc) { err.textContent = "Choose pricing, or fill in all six custom prices."; return; }
+    if (!cc) { err.textContent = "This pricing has no price for " + EXPN[cf.exp] + ". Choose another profile, or fill it in."; return; }
+    if (cf.exp !== "show" && cc.ot == null) { err.textContent = "This pricing has no extra-hour rate for " + EXPN[cf.exp] + ". Fill it in first."; return; }
     $("cf-create").disabled = true;
     api("/api/admin/contract", {
       inquiry_id: cf.inquiry.id, experience: cf.exp, event_date: $("cf-date").value, start_time: $("cf-start").value, end_time: $("cf-end").value,

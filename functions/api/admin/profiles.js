@@ -1,27 +1,28 @@
 import { ensureSchema, json, isAuthed, sameOrigin, newToken } from "../../_shared/lib.js";
 
+// Every price is optional. A blank price is stored as NULL, never as $0.
 const FIELDS = [
   ["rounds_base", "rounds_base_cents"],
   ["rounds_extra", "rounds_extra_cents"],
   ["station_base", "station_base_cents"],
   ["station_extra", "station_extra_cents"],
   ["show_flat", "show_flat_cents"],
+  ["cocktail_base", "cocktail_base_cents"],
+  ["cocktail_extra", "cocktail_extra_cents"],
 ];
 
+function dollars(c) {
+  return c === null || c === undefined ? null : c / 100;
+}
+
 function view(r) {
-  return {
-    id: r.id,
-    name: r.name,
-    rounds_base: r.rounds_base_cents / 100,
-    rounds_extra: r.rounds_extra_cents / 100,
-    station_base: r.station_base_cents / 100,
-    station_extra: r.station_extra_cents / 100,
-    show_flat: r.show_flat_cents / 100,
-  };
+  const out = { id: r.id, name: r.name };
+  for (const [key, col] of FIELDS) out[key] = dollars(r[col]);
+  return out;
 }
 
 async function list(env) {
-  const { results } = await env.DB.prepare("SELECT * FROM price_profiles ORDER BY lower(name)").all();
+  const { results } = await env.DB.prepare("SELECT * FROM price_profiles2 ORDER BY lower(name)").all();
   return (results || []).map(view);
 }
 
@@ -46,7 +47,7 @@ export async function onRequestPost({ request, env }) {
   await ensureSchema(env.DB);
 
   if (b.action === "delete") {
-    await env.DB.prepare("DELETE FROM price_profiles WHERE id = ?").bind(String(b.id || "")).run();
+    await env.DB.prepare("DELETE FROM price_profiles2 WHERE id = ?").bind(String(b.id || "")).run();
     return json({ ok: true, profiles: await list(env) });
   }
 
@@ -56,37 +57,45 @@ export async function onRequestPost({ request, env }) {
   if (!name) return json({ ok: false, error: "Give the profile a name." }, 400);
 
   const cents = {};
+  let any = false;
   for (const [key, col] of FIELDS) {
-    const n = Number(b[key]);
-    if (!isFinite(n) || n < 0 || n > 50000) return json({ ok: false, error: "Check the prices. Every field needs a number." }, 400);
+    const raw = b[key];
+    if (raw === null || raw === undefined || raw === "") {
+      cents[col] = null;
+      continue;
+    }
+    const n = Number(raw);
+    if (!isFinite(n) || n < 0 || n > 50000) return json({ ok: false, error: "Check the prices. Each one needs to be a number, or left blank." }, 400);
     cents[col] = Math.round(n * 100);
+    any = true;
   }
+  if (!any) return json({ ok: false, error: "Fill in at least one price." }, 400);
 
   const dup = await env.DB
-    .prepare("SELECT id FROM price_profiles WHERE lower(name) = lower(?) AND id != ?")
+    .prepare("SELECT id FROM price_profiles2 WHERE lower(name) = lower(?) AND id != ?")
     .bind(name, String(b.id || ""))
     .first();
   if (dup) return json({ ok: false, error: "A profile with that name already exists." }, 409);
 
   const now = Date.now();
   let id = String(b.id || "");
-  const existing = id ? await env.DB.prepare("SELECT id FROM price_profiles WHERE id = ?").bind(id).first() : null;
+  const existing = id ? await env.DB.prepare("SELECT id FROM price_profiles2 WHERE id = ?").bind(id).first() : null;
+  const vals = FIELDS.map(([, col]) => cents[col]);
   if (existing) {
     await env.DB
       .prepare(
-        `UPDATE price_profiles SET name = ?, rounds_base_cents = ?, rounds_extra_cents = ?, station_base_cents = ?, station_extra_cents = ?,
-         show_flat_cents = ?, show_extra_cents = ?, updated_at = ? WHERE id = ?`
+        `UPDATE price_profiles2 SET name = ?, ${FIELDS.map(([, col]) => col + " = ?").join(", ")}, updated_at = ? WHERE id = ?`
       )
-      .bind(name, cents.rounds_base_cents, cents.rounds_extra_cents, cents.station_base_cents, cents.station_extra_cents, cents.show_flat_cents, 0, now, id)
+      .bind(name, ...vals, now, id)
       .run();
   } else {
     id = newToken().slice(0, 16);
     await env.DB
       .prepare(
-        `INSERT INTO price_profiles (id, name, rounds_base_cents, rounds_extra_cents, station_base_cents, station_extra_cents, show_flat_cents, show_extra_cents, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO price_profiles2 (id, name, ${FIELDS.map(([, col]) => col).join(", ")}, created_at, updated_at)
+         VALUES (?, ?, ${FIELDS.map(() => "?").join(", ")}, ?, ?)`
       )
-      .bind(id, name, cents.rounds_base_cents, cents.rounds_extra_cents, cents.station_base_cents, cents.station_extra_cents, cents.show_flat_cents, 0, now, now)
+      .bind(id, name, ...vals, now, now)
       .run();
   }
   return json({ ok: true, id, profiles: await list(env) });

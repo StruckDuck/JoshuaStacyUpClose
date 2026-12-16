@@ -8,7 +8,7 @@ export async function onRequestGet({ request, env }) {
   const cs = await env.DB
     .prepare(
       `SELECT token, inquiry_id, created_at, status, client_name, client_email, experience, event_date, start_time, end_time, venue,
-              fee_cents, deposit_cents, signed_at, signed_name
+              fee_cents, deposit_cents, auto_price, signed_at, signed_name
        FROM contracts WHERE status != 'void' ORDER BY created_at DESC LIMIT 1000`
     )
     .all();

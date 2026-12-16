@@ -37,7 +37,7 @@
   .lead { font-style:italic; }
   .label { font-weight:bold; }
   label.f { display:block; font-family:var(--sc); font-size:0.85rem; letter-spacing:0.14em; text-transform:none; color:var(--faded); margin:1.1rem 0 0.35rem; }
-  input[type=text], input[type=tel] { width:100%; background:#fffaf0; color:var(--inkwell); border:1px solid var(--parch); padding:0.7rem 0.8rem; font:inherit; font-size:1rem; border-radius:0; }
+  input[type=text], input[type=tel], input[type=date], input[type=time], textarea { width:100%; background:#fffaf0; color:var(--inkwell); border:1px solid var(--parch); padding:0.7rem 0.8rem; font:inherit; font-size:1rem; border-radius:0; }
   .radio { display:flex; gap:0.6rem; align-items:flex-start; margin:0.5rem 0; }
   .radio input { margin-top:0.45rem; }
   .two { display:flex; gap:1rem; } .two > div { flex:1; min-width:0; }
@@ -52,6 +52,8 @@
   .state { max-width:560px; margin:2.5rem auto; padding:0 1.4rem; text-align:center; }
   .paybox { background:var(--foxed); border-left:3px solid var(--lith); padding:1rem 1.1rem; margin:1rem 0; }
   .center { text-align:center; }
+  textarea { min-height:5rem; resize:vertical; }
+  .feeline { background:var(--foxed); border-left:3px solid var(--lith); padding:0.8rem 1rem; margin:1.1rem 0 0.4rem; }
   .corner, .sdiv svg { fill: currentColor; }
   body { position: relative; }
   .top { padding: 1.8rem 1rem 0.4rem; }
@@ -92,6 +94,17 @@
   <div id="terms"></div>
 
   <form id="signform" class="noprint" novalidate>
+    <div id="detailsblock" hidden>
+      <h2>Event details for you to fill in</h2>
+      <p class="small">Joshua left these for you to complete. Please check them before you sign.</p>
+      <div id="w-date" hidden><label class="f" for="d-date">Event date</label><input type="date" id="d-date"></div>
+      <div class="two" id="w-times">
+        <div id="w-start" hidden><label class="f" for="d-start">Start time</label><input type="time" id="d-start"></div>
+        <div id="w-end" hidden><label class="f" for="d-end">End time</label><input type="time" id="d-end"></div>
+      </div>
+      <div id="w-venue" hidden><label class="f" for="d-venue">Venue name and address</label><textarea id="d-venue" autocomplete="street-address"></textarea></div>
+      <div class="feeline" id="feeline" hidden></div>
+    </div>
     <h2>Your details</h2>
     <label class="f" for="phone">Your phone number</label>
     <input type="tel" id="phone" autocomplete="tel">
@@ -136,7 +149,8 @@
 (function () {
   var ACCESS_KEY = "f85354f1-845d-4f79-9571-134e1ed76403";
   var VENMO = "JoshuaStacyUpClose";
-  var EXP = { hangout: "The Rounds", station: "The Station", show: "The Show" };
+  var EXP = { hangout: "The Rounds", station: "The Station", show: "The Show", cocktail: "Cocktail Hour + Reception" };
+  var TODO = "You will enter this below";
   var PHOTO = { tag: "Performer may post and tag Client", post: "Performer may post, but not tag Client", none: "Performer should not post" };
   var token = new URLSearchParams(location.search).get("t") || "";
   var $ = function (id) { return document.getElementById(id); };
@@ -149,14 +163,47 @@
   function show(id) { ["loading", "missing", "sheet"].forEach(function (s) { $(s).hidden = s !== id; }); }
   function whenText(ms) { return new Date(ms).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }); }
 
+  function depositOf(fee) { return Math.floor(fee * 0.25 / 100) * 100; }
+  function minutesBetween(a, b) {
+    var x = a.split(":"), y = b.split(":"), m = (+y[0]) * 60 + (+y[1]) - ((+x[0]) * 60 + (+x[1]));
+    if (m <= 0) m += 1440;
+    return m;
+  }
+  // What the client has filled in so far, on top of what Joshua entered.
+  function eff() {
+    var open = contract.status === "sent";
+    return {
+      date: contract.event_date || (open ? $("d-date").value : ""),
+      start: contract.start_time || (open ? $("d-start").value : ""),
+      end: contract.end_time || (open ? $("d-end").value : ""),
+      venue: contract.venue || (open ? $("d-venue").value.trim() : "")
+    };
+  }
+  // Fee and deposit. When the client's times set the fee, they follow the times entered.
+  function priced() {
+    var out = { fee: contract.fee_cents, deposit: contract.deposit_cents, note: "", error: "" };
+    if (contract.status !== "sent" || !contract.auto_price) return out;
+    var base = contract.base_fee_cents, inc = contract.included_minutes, incH = inc / 60, e = eff();
+    out.fee = base; out.deposit = depositOf(base);
+    var cover = "Covers the first " + incH + " hours.";
+    if (!e.start || !e.end) { out.note = cover + " Enter your start and end time and any extra hours are added."; return out; }
+    var m = minutesBetween(e.start, e.end);
+    if (m > 720) { out.error = "Please check your start and end times. For an event longer than 12 hours, contact Joshua."; out.note = out.error; return out; }
+    var xh = m > inc ? Math.ceil((m - inc) / 60) : 0;
+    out.fee = base + xh * contract.overtime_cents; out.deposit = depositOf(out.fee);
+    out.note = xh ? cover + " Plus " + xh + " extra " + (xh === 1 ? "hour" : "hours") + " at " + money(contract.overtime_cents) + "." : cover;
+    return out;
+  }
+
   function termsData() {
-    var s = contract.signed;
+    var s = contract.signed, e = eff(), p = priced();
     return {
       clientName: contract.client_name, clientEmail: contract.client_email,
-      phone: s ? s.phone : "", dateText: dateText(contract.event_date),
-      timeText: timeText(contract.start_time) + " to " + timeText(contract.end_time),
-      venue: contract.venue, onsite: s ? s.onsite_name + ", " + s.onsite_phone : "",
-      feeText: money(contract.fee_cents), overtimeCents: contract.overtime_cents, experienceName: EXP[contract.experience],
+      phone: s ? s.phone : "", dateText: e.date ? dateText(e.date) : TODO,
+      timeText: e.start && e.end ? timeText(e.start) + " to " + timeText(e.end) : TODO,
+      venue: e.venue || TODO, onsite: s ? s.onsite_name + ", " + s.onsite_phone : "",
+      feeText: money(p.fee), overtimeCents: contract.overtime_cents, experienceName: EXP[contract.experience],
+      autoPriced: !!contract.auto_price, includedHours: contract.included_minutes ? contract.included_minutes / 60 : 0,
       photos: s ? PHOTO[s.social] : "", ig: s && s.ig ? "@" + s.ig : "", signed: !!s
     };
   }
@@ -183,17 +230,26 @@
   }
 
   function renderSummary() {
-    var bal = contract.fee_cents - contract.deposit_cents;
+    var e = eff(), p = priced(), bal = p.fee - p.deposit;
     $("intro").textContent = "Prepared for " + contract.client_name + ". Please read it through, then sign at the bottom.";
     var sm = $("summary"); sm.replaceChildren();
     function row(a, b, big) { var r = el("div", "row" + (big ? " big" : "")); r.appendChild(el("span", null, a)); r.appendChild(el("span", null, b)); sm.appendChild(r); }
     row("Experience", EXP[contract.experience]);
-    row("Date", dateText(contract.event_date));
-    row("Time", timeText(contract.start_time) + " to " + timeText(contract.end_time));
-    row("Venue", contract.venue);
-    row("Total fee", money(contract.fee_cents));
-    row("Deposit due when you sign (25%)", money(contract.deposit_cents));
+    row("Date", e.date ? dateText(e.date) : TODO);
+    row("Time", e.start && e.end ? timeText(e.start) + " to " + timeText(e.end) : TODO);
+    row("Venue", e.venue || TODO);
+    row("Total fee", money(p.fee));
+    if (p.note) sm.appendChild(el("div", "small", p.note));
+    row("Deposit due when you sign (25%)", money(p.deposit));
     row("Balance due before the performance", money(bal));
+    // The same numbers next to the boxes being filled in.
+    var fl = $("feeline"), open = contract.status === "sent" && contract.auto_price;
+    fl.hidden = !open;
+    if (open) {
+      fl.replaceChildren();
+      fl.appendChild(el("div", null, "Total fee: " + money(p.fee) + ". Deposit due when you sign: " + money(p.deposit) + "."));
+      if (p.note) fl.appendChild(el("div", "small", p.note));
+    }
   }
 
   function venmoLink() {
@@ -219,8 +275,23 @@
     pay.appendChild(a);
   }
 
+  function setupBlanks() {
+    var open = contract.status === "sent";
+    var need = { date: !contract.event_date, start: !contract.start_time, end: !contract.end_time, venue: !contract.venue };
+    $("w-date").hidden = !(open && need.date); $("w-start").hidden = !(open && need.start);
+    $("w-end").hidden = !(open && need.end); $("w-venue").hidden = !(open && need.venue);
+    $("w-times").hidden = $("w-start").hidden && $("w-end").hidden;
+    $("detailsblock").hidden = !(open && (need.date || need.start || need.end || need.venue));
+  }
+  var pending = false;
+  function refresh() {
+    if (pending || !contract) return; pending = true;
+    requestAnimationFrame(function () { pending = false; renderSummary(); renderTerms(); });
+  }
+  ["d-date", "d-start", "d-end", "d-venue"].forEach(function (id) { $(id).addEventListener("input", refresh); $(id).addEventListener("change", refresh); });
+
   function render() {
-    renderSummary(); renderTerms();
+    setupBlanks(); renderSummary(); renderTerms();
     if (contract.status === "signed") renderSignedState();
     show("sheet");
   }
@@ -259,6 +330,13 @@
       phone: $("phone").value.trim(), onsite_name: $("onname").value.trim(), onsite_phone: $("onphone").value.trim(),
       social: socialEl ? socialEl.value : "", ig: $("ig").value.trim()
     };
+    var e = eff(), p = priced();
+    if (!contract.event_date) { if (!e.date) { err.textContent = "Enter the event date."; return; } body.event_date = e.date; }
+    if (!contract.start_time) { if (!e.start) { err.textContent = "Enter the start time."; return; } body.start_time = e.start; }
+    if (!contract.end_time) { if (!e.end) { err.textContent = "Enter the end time."; return; } body.end_time = e.end; }
+    if (!contract.venue) { if (!e.venue) { err.textContent = "Enter the venue name and address."; return; } body.venue = e.venue; }
+    if (p.error) { err.textContent = p.error; return; }
+    if (contract.auto_price) body.expected_fee_cents = p.fee;
     if (body.phone.replace(/\D/g, "").length < 7) { err.textContent = "Enter your phone number."; return; }
     if (!body.onsite_name || body.onsite_phone.replace(/\D/g, "").length < 7) { err.textContent = "Enter an on-site contact name and phone."; return; }
     if (!body.social) { err.textContent = "Choose a photo and video option."; return; }
@@ -271,20 +349,20 @@
     .then(function (r) { return r.json().catch(function () { return {}; }); })
     .then(function (d) {
       if (!d.ok) { err.textContent = d.error || "Something went wrong. Please try again."; btn.disabled = false; btn.textContent = "Sign agreement"; return; }
-      notify(body);
+      notify(body, d);
       return load().then(function () { window.scrollTo(0, 0); });
     })
     .catch(function () { err.textContent = "Could not reach the site. Please try again."; btn.disabled = false; btn.textContent = "Sign agreement"; });
   });
 
   // Email Joshua that it was signed (same form service as the inquiry emails).
-  function notify(b) {
+  function notify(b, f) {
     var lines = [
       "Signed by: " + b.typed_name,
       "Experience: " + EXP[contract.experience],
-      "Date: " + dateText(contract.event_date) + ", " + timeText(contract.start_time) + " to " + timeText(contract.end_time),
-      "Venue: " + contract.venue,
-      "Total fee: " + money(contract.fee_cents) + " (deposit " + money(contract.deposit_cents) + ")",
+      "Date: " + dateText(f.event_date) + ", " + timeText(f.start_time) + " to " + timeText(f.end_time),
+      "Venue: " + f.venue,
+      "Total fee: " + money(f.fee_cents) + " (deposit " + money(f.deposit_cents) + ")",
       "Client phone: " + b.phone,
       "On-site contact: " + b.onsite_name + ", " + b.onsite_phone,
       "Photos and video: " + PHOTO[b.social] + (b.ig ? " (@" + b.ig.replace(/^@+/, "") + ")" : ""),
@@ -294,7 +372,7 @@
       fetch("https://api.web3forms.com/submit", {
         method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" },
         body: JSON.stringify({
-          access_key: ACCESS_KEY, subject: "Agreement signed: " + contract.client_name + ", " + dateText(contract.event_date),
+          access_key: ACCESS_KEY, subject: "Agreement signed: " + contract.client_name + ", " + dateText(f.event_date),
           from_name: "Joshua Stacy Up Close website", name: contract.client_name, email: contract.client_email,
           message: lines.join("\n"), botcheck: ""
         })
