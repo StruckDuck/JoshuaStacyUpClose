@@ -10,7 +10,7 @@
         title: "Event details",
         rows: [
           ["Client", d.clientName],
-          ["Phone and email", d.phone ? d.phone + " / " + d.clientEmail : "Provided below / " + d.clientEmail],
+          ["Phone and email", [d.phone || "Provided below", d.clientEmail].filter(Boolean).join(" / ")],
           ["Event date", d.dateText],
           ["Start and end time", d.timeText],
           ["Venue", d.venue],

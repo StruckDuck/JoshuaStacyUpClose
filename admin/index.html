@@ -70,7 +70,7 @@
   .panel .row2 { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.9rem; }
   .btn2 { display: inline-block; background: none; color: var(--foxed); border: 1px solid var(--parch); font: inherit; font-size: 0.8rem; letter-spacing: 0.12em; text-transform: uppercase; padding: 0.65rem 1rem; text-decoration: none; cursor: pointer; }
   .btn2.solid { background: var(--lith); border-color: var(--lith); }
-  input[type=text], input[type=number], input[type=date], input[type=time], input[type=email] { width: 100%; background: var(--oak); color: var(--foxed); border: 1px solid var(--rule); font: inherit; font-size: 1rem; padding: 0.8rem; border-radius: 0; color-scheme: dark; }
+  input[type=text], input[type=number], input[type=date], input[type=time], input[type=email], input[type=tel] { width: 100%; background: var(--oak); color: var(--foxed); border: 1px solid var(--rule); font: inherit; font-size: 1rem; padding: 0.8rem; border-radius: 0; color-scheme: dark; }
   .two { display: flex; gap: 0.8rem; } .two > div { flex: 1; min-width: 0; }
   .hint { color: var(--parch); font-size: 0.9rem; margin: 0.4rem 0 0; }
   .sumbox { background: var(--oak); padding: 0.8rem 1rem; margin-top: 1.2rem; color: var(--parch); white-space: pre-line; }
@@ -97,7 +97,8 @@
 <section class="screen" id="list" hidden>
   <div class="bar">
     <h1>Inquiries</h1>
-    <div>
+    <div style="display:flex;gap:0.5rem;flex-wrap:nowrap;white-space:nowrap">
+      <button class="iconbtn" id="newagr" type="button">New agreement</button>
       <button class="iconbtn" id="refresh" type="button">Refresh</button>
     </div>
   </div>
@@ -127,6 +128,16 @@
 <section class="screen" id="cform" hidden>
   <div class="back"><button class="iconbtn" id="cf-back" type="button">&larr; Back</button></div>
   <h1 id="cf-title">Start contract</h1>
+  <div id="cf-newbox" hidden>
+    <label for="cf-nname">Client name</label>
+    <input type="text" id="cf-nname" maxlength="200" autocomplete="off">
+    <label>Where they contacted you</label>
+    <div class="seg" id="cf-nsrc"></div>
+    <label for="cf-nemail">Client email (optional)</label>
+    <input type="email" id="cf-nemail" autocomplete="off">
+    <label for="cf-nphone">Client phone (optional)</label>
+    <input type="tel" id="cf-nphone" autocomplete="off">
+  </div>
   <label>Experience</label>
   <div class="seg" id="cf-exp"></div>
   <p class="hint" id="cf-exp-hint"></p>
@@ -169,10 +180,12 @@
   <input type="number" id="cf-fee" inputmode="decimal" min="0" step="0.01">
   <p class="hint" id="cf-feehint" hidden><button class="linkbtn" id="cf-recalc" type="button">Use calculated fee</button></p>
   <div class="sumbox" id="cf-sum">Enter the fee to see the deposit.</div>
+<div id="cf-oldbox">
   <label for="cf-cname">Client name</label>
   <input type="text" id="cf-cname">
   <label for="cf-cemail">Client email</label>
   <input type="email" id="cf-cemail">
+  </div>
   <p style="margin-top:1.4rem"><button class="btn" id="cf-create" type="button">Create link</button></p>
   <div class="err" id="cf-err" role="alert"></div>
 </section>
@@ -266,7 +279,7 @@
     $("d-sub").textContent = "Received " + new Date(i.created_at).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
     var acts = $("d-actions"); acts.replaceChildren();
-    var mail = el("a", null, "Email"); mail.href = "mailto:" + i.email; acts.appendChild(mail);
+    if (i.email) { var mail = el("a", null, "Email"); mail.href = "mailto:" + i.email; acts.appendChild(mail); }
 
     renderContractPanel(i);
 
@@ -486,11 +499,27 @@
       seg.appendChild(b);
     });
   }
+  var SRC = [["instagram", "Instagram"], ["facebook", "Facebook"], ["text", "Text/phone"], ["other", "Other"]];
+  function renderSrcButtons() {
+    var seg = $("cf-nsrc"); seg.replaceChildren();
+    SRC.forEach(function (x) {
+      var b = el("button", cf.src === x[0] ? "on" : "", x[1]); b.type = "button";
+      b.addEventListener("click", function () { cf.src = x[0]; renderSrcButtons(); });
+      seg.appendChild(b);
+    });
+  }
+  function openNewAgreement() {
+    openContractForm(null);
+  }
   function openContractForm(i) {
+    var isNew = !i;
+    cf.src = "";
+    $("cf-newbox").hidden = !isNew; $("cf-oldbox").hidden = isNew;
+    if (isNew) { ["cf-nname", "cf-nemail", "cf-nphone"].forEach(function (id) { $(id).value = ""; }); renderSrcButtons(); }
     cf.inquiry = i; cf.exp = ""; cf.sel = ""; cf.editing = null; cf.feeManual = false; cf.profiles = [];
-    $("cf-title").textContent = "Contract for " + fullName(i);
+    $("cf-title").textContent = isNew ? "New agreement" : "Contract for " + fullName(i);
     ["cf-date", "cf-start", "cf-end", "cf-fee"].forEach(function (id) { $(id).value = ""; });
-    $("cf-venue").value = i.location || ""; $("cf-cname").value = fullName(i); $("cf-cemail").value = i.email;
+    $("cf-venue").value = isNew ? "" : (i.location || ""); $("cf-cname").value = isNew ? "" : fullName(i); $("cf-cemail").value = isNew ? "" : i.email;
     $("cf-err").textContent = ""; $("cf-exp-hint").textContent = ""; $("cf-create").disabled = false;
     fillEditor(null);
     renderExpButtons(); renderProfileSelect(); renderPricingUI(); refreshPricing(); show("cform");
@@ -531,20 +560,26 @@
   $("cf-start").addEventListener("change", function () { if (cf.exp === "show" && this.value) $("cf-end").value = addMinutes(this.value, 45); refreshPricing(); });
   $("cf-end").addEventListener("change", refreshPricing);
   $("cf-back").addEventListener("click", function () { route(); });
+  $("newagr").addEventListener("click", openNewAgreement);
   $("cf-create").addEventListener("click", function () {
     var err = $("cf-err"); err.textContent = "";
+    var isNew = !cf.inquiry;
+    if (isNew && !$("cf-nname").value.trim()) { err.textContent = "Enter the client's name."; return; }
+    if (isNew && !cf.src) { err.textContent = "Pick where they contacted you."; return; }
     if (!cf.exp) { err.textContent = "Pick an experience."; return; }
     var cc = calc();
     if (!cc) { err.textContent = "This pricing has no price for " + EXPN[cf.exp] + ". Choose another profile, or fill it in."; return; }
     if (cf.exp !== "show" && cc.ot == null) { err.textContent = "This pricing has no extra-hour rate for " + EXPN[cf.exp] + ". Fill it in first."; return; }
     $("cf-create").disabled = true;
     api("/api/admin/contract", {
-      inquiry_id: cf.inquiry.id, experience: cf.exp, event_date: $("cf-date").value, start_time: $("cf-start").value, end_time: $("cf-end").value,
-      venue: $("cf-venue").value, fee: $("cf-fee").value, overtime_rate: cc.ot === null ? "" : cc.ot, client_name: $("cf-cname").value, client_email: $("cf-cemail").value
+      inquiry_id: isNew ? "" : cf.inquiry.id,
+      new_client: isNew ? { name: $("cf-nname").value, source: cf.src, email: $("cf-nemail").value, phone: $("cf-nphone").value } : null,
+      experience: cf.exp, event_date: $("cf-date").value, start_time: $("cf-start").value, end_time: $("cf-end").value,
+      venue: $("cf-venue").value, fee: $("cf-fee").value, overtime_rate: cc.ot === null ? "" : cc.ot, client_name: isNew ? $("cf-nname").value : $("cf-cname").value, client_email: isNew ? $("cf-nemail").value : $("cf-cemail").value
     }).then(function (d) {
       $("cf-create").disabled = false;
       if (!d.ok) { err.textContent = d.error || "Could not create the contract."; return; }
-      load();
+      load().then(function () { if (isNew && d.inquiry_id) location.hash = "#" + d.inquiry_id; });
     }).catch(function () { $("cf-create").disabled = false; err.textContent = "Could not reach the site."; });
   });
 

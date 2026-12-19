@@ -17,14 +17,45 @@ export async function onRequestPost({ request, env }) {
   }
 
   await ensureSchema(env.DB);
-  const inquiry = await env.DB.prepare("SELECT * FROM inquiries WHERE id = ?").bind(String(b.inquiry_id || "")).first();
-  if (!inquiry) return json({ ok: false, error: "Inquiry not found." }, 404);
-
-  const existing = await env.DB
-    .prepare("SELECT token FROM contracts WHERE inquiry_id = ? AND status != 'void' LIMIT 1")
-    .bind(inquiry.id)
-    .first();
-  if (existing) return json({ ok: false, error: "This inquiry already has an active contract. Void it first." }, 409);
+  // An agreement can start from an existing inquiry, or from a new person who contacted Joshua directly.
+  const SOURCES = { instagram: "Instagram", facebook: "Facebook", text: "Text/phone", other: "Other" };
+  let inquiry;
+  let newInquiry = null;
+  if (b.new_client) {
+    const nc = b.new_client;
+    const name = clean(nc.name, 200);
+    if (!name) return json({ ok: false, error: "Enter the client's name." }, 400);
+    const src = SOURCES[String(nc.source || "")];
+    if (!src) return json({ ok: false, error: "Pick where they contacted you." }, 400);
+    const email = clean(nc.email, 200);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ ok: false, error: "That client email does not look right." }, 400);
+    const phone = clean(nc.phone, 60);
+    const now = Date.now();
+    const parts = name.split(/\s+/);
+    inquiry = {
+      id: crypto.randomUUID(),
+      first_name: parts[0].slice(0, 100),
+      last_name: parts.slice(1).join(" ").slice(0, 100),
+      email,
+      phone,
+      src,
+      now,
+    };
+    newInquiry = env.DB
+      .prepare(
+        `INSERT INTO inquiries (id, created_at, updated_at, first_name, last_name, email, event_type, event_date, guest_count, location, message, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '', ?, 'contract')`
+      )
+      .bind(inquiry.id, now, now, inquiry.first_name, inquiry.last_name, email, "Direct: " + src, "Added directly, no inquiry form." + (phone ? "\nPhone: " + phone : ""));
+  } else {
+    inquiry = await env.DB.prepare("SELECT * FROM inquiries WHERE id = ?").bind(String(b.inquiry_id || "")).first();
+    if (!inquiry) return json({ ok: false, error: "Inquiry not found." }, 404);
+    const existing = await env.DB
+      .prepare("SELECT token FROM contracts WHERE inquiry_id = ? AND status != 'void' LIMIT 1")
+      .bind(inquiry.id)
+      .first();
+    if (existing) return json({ ok: false, error: "This inquiry already has an active contract. Void it first." }, 409);
+  }
 
   const experience = String(b.experience || "");
   if (!EXPERIENCES[experience]) return json({ ok: false, error: "Pick an experience." }, 400);
@@ -50,19 +81,21 @@ export async function onRequestPost({ request, env }) {
 
   const client_name = clean(b.client_name, 200) || (inquiry.first_name + " " + inquiry.last_name).trim();
   const client_email = clean(b.client_email, 200) || inquiry.email;
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(client_email)) return json({ ok: false, error: "That client email does not look right." }, 400);
+  if (client_email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(client_email)) return json({ ok: false, error: "That client email does not look right." }, 400);
 
   const token = newToken();
-  await env.DB.batch([
+  const ops = newInquiry ? [newInquiry] : [];
+  ops.push(
     env.DB
       .prepare(
         `INSERT INTO contracts (token, inquiry_id, created_at, status, terms_version, client_name, client_email, experience, event_date, start_time, end_time, venue, fee_cents, deposit_cents, overtime_cents, base_fee_cents, auto_price)
          VALUES (?, ?, ?, 'sent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(token, inquiry.id, Date.now(), TERMS_VERSION, client_name, client_email, experience, event_date, start_time, end_time, venue, fee_cents, deposit_cents, overtime_cents, fee_cents, auto_price),
-    env.DB.prepare("UPDATE inquiries SET status = 'contract', updated_at = ? WHERE id = ? AND status NOT IN ('signed','booked')").bind(Date.now(), inquiry.id),
-  ]);
+    env.DB.prepare("UPDATE inquiries SET status = 'contract', updated_at = ? WHERE id = ? AND status NOT IN ('signed','booked')").bind(Date.now(), inquiry.id)
+  );
+  await env.DB.batch(ops);
 
   const origin = new URL(request.url).origin;
-  return json({ ok: true, token, url: origin + "/sign/?t=" + token });
+  return json({ ok: true, token, inquiry_id: inquiry.id, url: origin + "/sign/?t=" + token });
 }

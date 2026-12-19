@@ -369,13 +369,15 @@
       "Signed agreement: " + location.origin + "/sign/?t=" + token
     ];
     try {
+      var payload = {
+        access_key: ACCESS_KEY, subject: "Agreement signed: " + contract.client_name + ", " + dateText(f.event_date),
+        from_name: "Joshua Stacy Up Close website", name: contract.client_name,
+        message: lines.join("\n"), botcheck: ""
+      };
+      if (contract.client_email) payload.email = contract.client_email;
       fetch("https://api.web3forms.com/submit", {
         method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify({
-          access_key: ACCESS_KEY, subject: "Agreement signed: " + contract.client_name + ", " + dateText(f.event_date),
-          from_name: "Joshua Stacy Up Close website", name: contract.client_name, email: contract.client_email,
-          message: lines.join("\n"), botcheck: ""
-        })
+        body: JSON.stringify(payload)
       }).catch(function () {});
     } catch (e) {}
   }
